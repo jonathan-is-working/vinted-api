@@ -39,23 +39,25 @@ export async function bootstrapVintedSessionWithPlaywright(env: Env): Promise<Vi
     });
     const page = await context.newPage();
 
+    // A Cloudflare interstitial answers 403/503 and is solved in-page, so the status alone
+    // doesn't mean failure: wait for the session cookie instead.
     const res = await page.goto(env.VINTED_BOOTSTRAP_URL, {
       waitUntil: "domcontentloaded",
       timeout: env.VINTED_BOOTSTRAP_TIMEOUT_MS
     });
-    if (res && res.status() >= 400) {
-      throw new Error(`Vinted bootstrap page returned HTTP ${res.status()}`);
-    }
+    const firstStatus = res?.status() ?? null;
 
-    // The access token cookie can be set slightly after DOMContentLoaded.
-    const deadline = Date.now() + Math.min(10_000, env.VINTED_BOOTSTRAP_TIMEOUT_MS);
+    // The access token cookie can be set after DOMContentLoaded (or after a challenge).
+    const deadline = Date.now() + Math.min(20_000, env.VINTED_BOOTSTRAP_TIMEOUT_MS);
     let cookies = await context.cookies();
     while (!cookies.some((c) => c.name === ACCESS_TOKEN_COOKIE) && Date.now() < deadline) {
       await page.waitForTimeout(250);
       cookies = await context.cookies();
     }
     if (!cookies.some((c) => c.name === ACCESS_TOKEN_COOKIE)) {
-      throw new Error(`Vinted bootstrap did not receive the ${ACCESS_TOKEN_COOKIE} cookie`);
+      throw new Error(
+        `Vinted bootstrap did not receive the ${ACCESS_TOKEN_COOKIE} cookie (first HTTP status: ${firstStatus ?? "none"})`
+      );
     }
 
     const anonId = cookies.find((c) => c.name === "anon_id")?.value;
