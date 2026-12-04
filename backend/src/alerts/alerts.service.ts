@@ -26,6 +26,8 @@ export type AlertsStoreLike = {
 
 export class AlertsService {
   private readonly timers = new Map<string, NodeJS.Timeout>();
+  /** One run per alert at a time, so overlapping ticks can't skip the first-run baseline. */
+  private readonly inFlight = new Map<string, Promise<{ newItems: SearchItem[] }>>();
 
   constructor(
     private readonly store: AlertsStoreLike,
@@ -72,7 +74,10 @@ export class AlertsService {
       query: input.query ?? cur.query,
       pollIntervalSeconds: input.pollIntervalSeconds ?? cur.pollIntervalSeconds,
       enabled: input.enabled ?? cur.enabled,
-      updatedAt: t
+      updatedAt: t,
+      // A new query starts with a fresh baseline instead of notifying its whole first page.
+      lastRunAt:
+        input.query && JSON.stringify(input.query) !== JSON.stringify(cur.query) ? null : cur.lastRunAt
     };
     await this.store.putAlert(next);
     // Ensure polling interval + query changes apply immediately.
@@ -126,7 +131,17 @@ export class AlertsService {
     this.timers.delete(alertId);
   }
 
-  async runOnce(alertId: string): Promise<{ newItems: SearchItem[] }> {
+  runOnce(alertId: string): Promise<{ newItems: SearchItem[] }> {
+    const running = this.inFlight.get(alertId);
+    if (running) return running;
+    const p = this.runOnceUnlocked(alertId).finally(() => {
+      this.inFlight.delete(alertId);
+    });
+    this.inFlight.set(alertId, p);
+    return p;
+  }
+
+  private async runOnceUnlocked(alertId: string): Promise<{ newItems: SearchItem[] }> {
     const alert = await this.store.getAlert(alertId);
     if (!alert) throw new Error("AlertNotFound");
     if (!alert.enabled) return { newItems: [] };
@@ -153,7 +168,7 @@ export class AlertsService {
               sourceKey: alertId,
               itemId: item.id,
               item,
-              readAt: t
+              baseline: true
             });
           }
         } else {
