@@ -300,7 +300,13 @@ export class AlertsService {
           itemId: item.id,
           item
         });
-        if (!createdId) continue;
+        if (!createdId) {
+          // Catalog pages no longer expose listing dates, so `since` can't bound the scan.
+          // Results are newest-first: once we reach a listing this alert already knows,
+          // everything after it is older and was already seen (or predates the alert).
+          if (item.createdAt == null) return { scanned, created, sent, failed };
+          continue;
+        }
         created += 1;
 
         if (this.notifier && (await this.notifications.claimTelegramItem(item.id, createdId))) {
