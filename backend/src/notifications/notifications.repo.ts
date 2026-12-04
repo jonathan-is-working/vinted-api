@@ -64,14 +64,16 @@ export class NotificationsRepo {
     itemId: number;
     item: unknown;
     createdAt?: number;
+    /** Set to store the row as already read (e.g. baseline items that must not notify). */
+    readAt?: number;
   }): Promise<string | null> {
     const id = randomUUID();
     const createdAt = input.createdAt ?? Date.now();
     const res = await this.pool.query(
       `INSERT INTO notifications (id, source_type, source_key, item_id, item_json, created_at, read_at, telegram_message_id)
-       VALUES ($1,$2,$3,$4,$5,$6,NULL,NULL)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,NULL)
        ON CONFLICT (source_type, source_key, item_id) DO NOTHING`,
-      [id, input.sourceType, input.sourceKey, input.itemId, input.item, createdAt]
+      [id, input.sourceType, input.sourceKey, input.itemId, input.item, createdAt, input.readAt ?? null]
     );
     return (res.rowCount ?? 0) > 0 ? id : null;
   }

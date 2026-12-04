@@ -131,6 +131,10 @@ export class AlertsService {
     if (!alert) throw new Error("AlertNotFound");
     if (!alert.enabled) return { newItems: [] };
 
+    // First successful run only records the current listings as a baseline: an alert should
+    // notify items posted after it was created, not the whole existing first page.
+    const isFirstRun = alert.lastRunAt == null;
+
     const t = now();
     await this.store.putAlert({ ...alert, lastRunAt: t, lastError: null, updatedAt: t });
 
@@ -140,6 +144,23 @@ export class AlertsService {
         page: 1,
         sort: "newest"
       }, { fillToPerPage: false });
+
+      if (isFirstRun) {
+        if (this.notifications) {
+          for (const item of res.items) {
+            await this.notifications.createOrIgnore({
+              sourceType: "alert",
+              sourceKey: alertId,
+              itemId: item.id,
+              item,
+              readAt: t
+            });
+          }
+        } else {
+          await this.store.markSeen(alertId, res.items.map((i) => i.id));
+        }
+        return { newItems: [] };
+      }
 
       const fresh: SearchItem[] = [];
 
@@ -200,7 +221,15 @@ export class AlertsService {
     } catch (e) {
       const message = e instanceof Error ? e.message : "Unknown error";
       const cur = await this.store.getAlert(alertId);
-      if (cur) await this.store.putAlert({ ...cur, lastError: message, updatedAt: now() });
+      if (cur) {
+        await this.store.putAlert({
+          ...cur,
+          lastError: message,
+          updatedAt: now(),
+          // Keep the alert in "baseline" mode until one run succeeds.
+          ...(isFirstRun ? { lastRunAt: null } : {})
+        });
+      }
       await this.store.appendEvent(alertId, {
         id: makeId(),
         alertId,
