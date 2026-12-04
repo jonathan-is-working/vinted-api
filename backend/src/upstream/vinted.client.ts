@@ -16,6 +16,42 @@ import {
   type VintedFacetedCategoriesResponse,
   type VintedFilterFacetsResponse
 } from "./vinted.schemas.js";
+import {
+  extractCatalogItems,
+  parseItemBox,
+  rscValue,
+  type SsrCatalogItem,
+  type SsrCatalogItems
+} from "./vinted.ssr.js";
+
+/** Items per server-rendered catalog page (not configurable through the URL). */
+const SSR_PAGE_SIZE = 96;
+
+const GROUPED_SIZE_KEYS = [
+  "sizeIds4", "sizeIds7", "sizeIds14", "sizeIds38", "sizeIds52", "sizeIds53", "sizeIds60",
+  "sizeIds61", "sizeIds62", "sizeIds63", "sizeIds64", "sizeIds73", "sizeIds74", "sizeIds75", "sizeIds77"
+] as const;
+
+type FilterSelection = {
+  catalogIds?: number[];
+  sizeIds?: number[];
+  brandIds?: number[];
+  statusIds?: number[];
+  colorIds?: number[];
+  materialIds?: number[];
+};
+
+/** Size facets come grouped (`{ id: "WOMEN-LT", options: [...] }`); flatten to leaf options. */
+function flattenGroupedOptions(data: any): any {
+  if (!data || !Array.isArray(data.options)) return data;
+  const out: any[] = [];
+  const visit = (o: any) => {
+    if (Array.isArray(o?.options) && o.options.length) o.options.forEach(visit);
+    else out.push(o);
+  };
+  data.options.forEach(visit);
+  return { ...data, options: out };
+}
 
 export type VintedSearchParams = {
   searchText: string;
@@ -52,14 +88,24 @@ export type VintedSearchParams = {
 export class VintedClient {
   private readonly http: AxiosInstance;
   private readonly limiter: RateLimiter;
+  /** e.g. https://www.vinted.fr (web pages, legacy /api/v2 endpoints). */
+  private readonly webOrigin: string;
+  /** e.g. https://api.vinted.fr (svc-* microservices used by the web frontend). */
+  private readonly apiOrigin: string;
 
   constructor(
     private readonly env: Env,
     private readonly sessions: VintedSessionManager
   ) {
+    const web = new URL(env.VINTED_BOOTSTRAP_URL);
+    this.webOrigin = web.origin;
+    this.apiOrigin = `${web.protocol}//${web.hostname.replace(/^www\./, "api.")}`;
+
     this.http = axios.create({
-      baseURL: "https://www.vinted.fr",
-      timeout: 10_000,
+      baseURL: this.webOrigin,
+      timeout: 20_000,
+      // Catalog pages are ~4MB of HTML.
+      maxContentLength: 32 * 1024 * 1024,
       headers: {
         accept: "application/json",
         locale: env.VINTED_LOCALE
@@ -118,7 +164,14 @@ export class VintedClient {
   }
 
   private async getJsonWithRetry<T>(path: string, opts?: { responseType?: "json" | "text" }): Promise<{ res: any; data: T }> {
-    const make = async () => this.getWithBackoff(path, await this.getSessionHeaders(), opts);
+    const make = async () => {
+      const headers = await this.getSessionHeaders();
+      return this.getWithBackoff(
+        path,
+        opts?.responseType === "text" ? { ...headers, accept: "text/html,application/xhtml+xml" } : headers,
+        opts
+      );
+    };
     let res = await make();
     if (this.isUnauthorized(res.status)) {
       await this.sessions.getSession({ forceRefresh: true, reason: "upstream_unauthorized" });
@@ -127,227 +180,211 @@ export class VintedClient {
     return { res, data: res.data as T };
   }
 
-  async searchCatalogItems(
-    params: VintedSearchParams
-  ): Promise<VintedCatalogItemsResponse> {
-    const makeRequest = async () => {
-      const qp = new URLSearchParams();
-      qp.set("search_text", params.searchText);
-      qp.set("page", String(params.page));
-      qp.set("per_page", String(params.perPage));
-      qp.set("order", params.order);
-      if (typeof params.priceFrom === "number") qp.set("price_from", String(params.priceFrom));
-      if (typeof params.priceTo === "number") qp.set("price_to", String(params.priceTo));
-      if (params.currency) qp.set("currency", params.currency);
-      if (params.catalogIds?.length) qp.set("catalog_ids", params.catalogIds.join(","));
-      if (params.brandIds?.length) qp.set("brand_ids", params.brandIds.join(","));
-      if (params.sizeIds?.length) qp.set("size_ids", params.sizeIds.join(","));
-      if (params.statusIds?.length) qp.set("status_ids", params.statusIds.join(","));
-      if (params.colorIds?.length) qp.set("color_ids", params.colorIds.join(","));
-      if (params.materialIds?.length) qp.set("material_ids", params.materialIds.join(","));
-
-      // Grouped size filters (e.g. size_ids_4[]=2&size_ids_14[]=206)
-      if (params.sizeIds7?.length) {
-        for (const id of params.sizeIds7) qp.append("size_ids_7[]", String(id));
-      }
-      if (params.sizeIds4?.length) {
-        for (const id of params.sizeIds4) qp.append("size_ids_4[]", String(id));
-      }
-      if (params.sizeIds14?.length) {
-        for (const id of params.sizeIds14) qp.append("size_ids_14[]", String(id));
-      }
-      if (params.sizeIds53?.length) {
-        for (const id of params.sizeIds53) qp.append("size_ids_53[]", String(id));
-      }
-      if (params.sizeIds64?.length) {
-        for (const id of params.sizeIds64) qp.append("size_ids_64[]", String(id));
-      }
-      if (params.sizeIds38?.length) {
-        for (const id of params.sizeIds38) qp.append("size_ids_38[]", String(id));
-      }
-      if (params.sizeIds52?.length) {
-        for (const id of params.sizeIds52) qp.append("size_ids_52[]", String(id));
-      }
-      if (params.sizeIds60?.length) {
-        for (const id of params.sizeIds60) qp.append("size_ids_60[]", String(id));
-      }
-      if (params.sizeIds61?.length) {
-        for (const id of params.sizeIds61) qp.append("size_ids_61[]", String(id));
-      }
-      if (params.sizeIds62?.length) {
-        for (const id of params.sizeIds62) qp.append("size_ids_62[]", String(id));
-      }
-      if (params.sizeIds63?.length) {
-        for (const id of params.sizeIds63) qp.append("size_ids_63[]", String(id));
-      }
-      if (params.sizeIds73?.length) {
-        for (const id of params.sizeIds73) qp.append("size_ids_73[]", String(id));
-      }
-      if (params.sizeIds74?.length) {
-        for (const id of params.sizeIds74) qp.append("size_ids_74[]", String(id));
-      }
-      if (params.sizeIds75?.length) {
-        for (const id of params.sizeIds75) qp.append("size_ids_75[]", String(id));
-      }
-      if (params.sizeIds77?.length) {
-        for (const id of params.sizeIds77) qp.append("size_ids_77[]", String(id));
-      }
-
-      const path = `/api/v2/catalog/items?${qp.toString()}`;
-      const headers = await this.getSessionHeaders();
-      return this.getWithBackoff(path, headers);
-    };
-
-    let res = await makeRequest();
-
-    if (this.isUnauthorized(res.status)) {
-      // Session likely expired/blocked. Force refresh and retry once.
-      await this.sessions.getSession({ forceRefresh: true, reason: "upstream_unauthorized" });
-      res = await makeRequest();
-    }
-
-    if (res.status < 200 || res.status >= 300) {
-      const err = new Error(`Vinted upstream error: ${res.status} ${res.statusText}`);
-      (err as any).upstreamStatus = res.status;
-      (err as any).upstreamBody = res.data;
-      throw err;
-    }
-
-    return VintedCatalogItemsResponseSchema.parse(res.data);
+  private upstreamError(res: { status: number; statusText?: string; data?: unknown }, reason?: string): Error {
+    const err = new Error(
+      `Vinted upstream error: ${res.status} ${res.statusText ?? ""}${reason ? ` (${reason})` : ""}`.trim()
+    );
+    (err as any).upstreamStatus = res.status;
+    (err as any).upstreamBody = typeof res.data === "string" ? res.data.slice(0, 500) : res.data;
+    return err;
   }
 
-  async getCatalogFilters(params: {
+  /**
+   * Fetches one server-rendered catalog page (always 96 items) and parses its RSC state.
+   * Throws when Vinted served a block/challenge page instead of the catalog.
+   */
+  private async fetchCatalogPage(qp: URLSearchParams): Promise<SsrCatalogItems> {
+    const path = `/catalog?${qp.toString()}`;
+    const make = async () =>
+      this.getWithBackoff(
+        path,
+        { ...(await this.getSessionHeaders()), accept: "text/html,application/xhtml+xml" },
+        { responseType: "text" }
+      );
+
+    let res = await make();
+    let parsed = res.status === 200 ? extractCatalogItems(String(res.data)) : null;
+    if (!parsed && (this.isUnauthorized(res.status) || res.status === 200)) {
+      // Challenge page / missing state: refresh the browser session and retry once.
+      await this.sessions.getSession({ forceRefresh: true, reason: "upstream_unauthorized" });
+      res = await make();
+      parsed = res.status === 200 ? extractCatalogItems(String(res.data)) : null;
+    }
+    if (!parsed) {
+      const challenged = res.headers?.["cf-mitigated"] === "challenge";
+      throw this.upstreamError(
+        res,
+        challenged ? "cloudflare_challenge" : res.status === 200 ? "catalog_state_not_found" : undefined
+      );
+    }
+    return parsed;
+  }
+
+  private mapSsrItem(it: SsrCatalogItem) {
+    const p = it.productItem;
+    const { brand, size, status } = parseItemBox(p);
+    const photos = (rscValue(p.photos) ?? [])
+      .filter((ph) => typeof ph?.url === "string")
+      // RSC may encode a missing flag as the string "$undefined": keep booleans only.
+      .map((ph) => ({ url: ph.url, is_main: typeof ph.isMain === "boolean" ? ph.isMain : undefined }));
+    const main = photos.find((ph) => ph.is_main)?.url ?? photos[0]?.url ?? rscValue(p.thumbnailUrl ?? undefined);
+    return {
+      id: p.id ?? it.id,
+      title: p.title,
+      url: new URL(p.url, this.webOrigin).toString(),
+      price: { amount: p.price.amount, currency_code: p.price.currencyCode },
+      brand_title: brand,
+      size_title: size,
+      status,
+      photo: main ? { url: main } : undefined,
+      photos
+    };
+  }
+
+  async searchCatalogItems(params: VintedSearchParams): Promise<VintedCatalogItemsResponse> {
+    const qp = new URLSearchParams();
+    qp.set("search_text", params.searchText);
+    qp.set("order", params.order);
+    if (typeof params.priceFrom === "number") qp.set("price_from", String(params.priceFrom));
+    if (typeof params.priceTo === "number") qp.set("price_to", String(params.priceTo));
+    if (params.currency) qp.set("currency", params.currency);
+    for (const id of params.catalogIds ?? []) qp.append("catalog[]", String(id));
+    for (const id of params.brandIds ?? []) qp.append("brand_ids[]", String(id));
+    // The web catalog only understands `size_ids[]`; grouped `size_ids_N[]` params are ignored,
+    // so fold every size group into it (ids are globally unique).
+    const sizeIds = new Set<number>([
+      ...(params.sizeIds ?? []),
+      ...GROUPED_SIZE_KEYS.flatMap((k) => params[k] ?? [])
+    ]);
+    for (const id of sizeIds) qp.append("size_ids[]", String(id));
+    for (const id of params.statusIds ?? []) qp.append("status_ids[]", String(id));
+    for (const id of params.colorIds ?? []) qp.append("color_ids[]", String(id));
+    for (const id of params.materialIds ?? []) qp.append("material_ids[]", String(id));
+
+    // The SSR page size is fixed by Vinted; emulate the requested page/perPage on top of it.
+    const perPage = Math.max(1, Math.min(params.perPage, SSR_PAGE_SIZE));
+    const startIndex = (Math.max(1, params.page) - 1) * perPage;
+    const locate = (pageSize: number) => ({
+      upstreamPage: Math.floor(startIndex / pageSize) + 1,
+      offset: startIndex % pageSize
+    });
+
+    const pageQp = (n: number) => {
+      const q = new URLSearchParams(qp);
+      q.set("page", String(n));
+      return q;
+    };
+
+    let { upstreamPage: firstUpstreamPage, offset } = locate(SSR_PAGE_SIZE);
+    let first = await this.fetchCatalogPage(pageQp(firstUpstreamPage));
+    // Trust the page size Vinted reports; if it ever differs from ours, re-locate the window.
+    const reported = first.pagination?.per_page;
+    const upstreamPerPage = typeof reported === "number" && reported > 0 ? reported : SSR_PAGE_SIZE;
+    if (upstreamPerPage !== SSR_PAGE_SIZE) {
+      const loc = locate(upstreamPerPage);
+      offset = loc.offset;
+      if (loc.upstreamPage !== firstUpstreamPage) {
+        firstUpstreamPage = loc.upstreamPage;
+        first = await this.fetchCatalogPage(pageQp(firstUpstreamPage));
+      }
+    }
+    const items = [...first.items];
+    const totalPagesUpstream = first.pagination?.total_pages;
+    if (
+      offset + perPage > items.length &&
+      items.length >= upstreamPerPage &&
+      (totalPagesUpstream == null || firstUpstreamPage < totalPagesUpstream)
+    ) {
+      const next = await this.fetchCatalogPage(pageQp(firstUpstreamPage + 1));
+      items.push(...next.items);
+    }
+
+    const totalEntries = first.pagination?.total_entries;
+    return VintedCatalogItemsResponseSchema.parse({
+      items: items.slice(offset, offset + perPage).map((it) => this.mapSsrItem(it)),
+      pagination:
+        typeof totalEntries === "number"
+          ? {
+              current_page: params.page,
+              per_page: perPage,
+              total_entries: totalEntries,
+              total_pages: Math.ceil(totalEntries / perPage)
+            }
+          : undefined
+    });
+  }
+
+  /** `attribute_ids[...]` params used by the `svc-filters` service. */
+  private filterAttributes(qp: URLSearchParams, p: FilterSelection): void {
+    const join = (ids?: number[]) => (ids?.length ? ids.join(",") : "");
+    qp.set("attribute_ids[catalog]", join(p.catalogIds));
+    qp.set("attribute_ids[size]", join(p.sizeIds));
+    qp.set("attribute_ids[brand]", join(p.brandIds));
+    qp.set("attribute_ids[status]", join(p.statusIds));
+    qp.set("attribute_ids[color]", join(p.colorIds));
+    qp.set("attribute_ids[material]", join(p.materialIds));
+  }
+
+  private async getFiltersService<T>(path: string, qp: URLSearchParams): Promise<T> {
+    const url = `${this.apiOrigin}/svc-filters${path}?${qp.toString()}`;
+    const { res, data } = await this.getJsonWithRetry<any>(url);
+    if (res.status < 200 || res.status >= 300) throw this.upstreamError({ ...res, data });
+    return data as T;
+  }
+
+  async getCatalogFilters(params: FilterSelection & {
     searchText?: string;
     currency: string;
     order: string;
-    catalogIds?: number[];
-    sizeIds?: number[];
-    brandIds?: number[];
-    statusIds?: number[];
-    colorIds?: number[];
-    materialIds?: number[];
   }): Promise<VintedCatalogFiltersResponse> {
-    const time = Math.floor(Date.now() / 1000);
     const qp = new URLSearchParams();
     qp.set("search_text", params.searchText ?? "");
-    qp.set("catalog_ids", params.catalogIds?.length ? params.catalogIds.join(",") : "");
-    qp.set("currency", params.currency);
     qp.set("order", params.order);
-    qp.set("time", String(time));
-    qp.set("size_ids", params.sizeIds?.length ? params.sizeIds.join(",") : "");
-    qp.set("brand_ids", params.brandIds?.length ? params.brandIds.join(",") : "");
-    qp.set("status_ids", params.statusIds?.length ? params.statusIds.join(",") : "");
-    qp.set("color_ids", params.colorIds?.length ? params.colorIds.join(",") : "");
-    qp.set("material_ids", params.materialIds?.length ? params.materialIds.join(",") : "");
-
-    const path = `/api/v2/catalog/filters?${qp.toString()}`;
-    const { res, data } = await this.getJsonWithRetry<any>(path);
-
-    if (res.status < 200 || res.status >= 300) {
-      const err = new Error(`Vinted upstream error: ${res.status} ${res.statusText}`);
-      (err as any).upstreamStatus = res.status;
-      (err as any).upstreamBody = data;
-      throw err;
-    }
-
-    return VintedCatalogFiltersResponseSchema.parse(data);
-  }
-
-  async getFacetedCategories(params: {
-    currency: string;
-    catalogIds?: number[];
-    sizeIds?: number[];
-    brandIds?: number[];
-    statusIds?: number[];
-    colorIds?: number[];
-    materialIds?: number[];
-  }): Promise<VintedFacetedCategoriesResponse> {
-    const time = Math.floor(Date.now() / 1000);
-    const qp = new URLSearchParams();
-    qp.set("catalog_ids", params.catalogIds?.length ? params.catalogIds.join(",") : "");
     qp.set("currency", params.currency);
-    qp.set("time", String(time));
-    qp.set("size_ids", params.sizeIds?.length ? params.sizeIds.join(",") : "");
-    qp.set("brand_ids", params.brandIds?.length ? params.brandIds.join(",") : "");
-    qp.set("status_ids", params.statusIds?.length ? params.statusIds.join(",") : "");
-    qp.set("color_ids", params.colorIds?.length ? params.colorIds.join(",") : "");
-    qp.set("material_ids", params.materialIds?.length ? params.materialIds.join(",") : "");
-
-    const path = `/api/v2/catalog/faceted_categories?${qp.toString()}`;
-    const { res, data } = await this.getJsonWithRetry<any>(path);
-    if (res.status < 200 || res.status >= 300) {
-      const err = new Error(`Vinted upstream error: ${res.status} ${res.statusText}`);
-      (err as any).upstreamStatus = res.status;
-      (err as any).upstreamBody = data;
-      throw err;
-    }
-    return VintedFacetedCategoriesResponseSchema.parse(data);
+    this.filterAttributes(qp, params);
+    return VintedCatalogFiltersResponseSchema.parse(await this.getFiltersService("/filters", qp));
   }
 
-  async getFilterFacets(params: {
+  async getFacetedCategories(params: FilterSelection & {
+    currency: string;
+  }): Promise<VintedFacetedCategoriesResponse> {
+    const qp = new URLSearchParams();
+    qp.set("search_text", "");
+    qp.set("currency", params.currency);
+    this.filterAttributes(qp, params);
+    return VintedFacetedCategoriesResponseSchema.parse(
+      await this.getFiltersService("/faceted_categories", qp)
+    );
+  }
+
+  async getFilterFacets(params: FilterSelection & {
     filterCode: string;
     searchText: string;
     currency: string;
-    catalogIds?: number[];
-    sizeIds?: number[];
-    brandIds?: number[];
-    statusIds?: number[];
-    colorIds?: number[];
-    materialIds?: number[];
   }): Promise<VintedFilterFacetsResponse> {
     const qp = new URLSearchParams();
     qp.set("search_text", params.searchText);
-    qp.set("catalog_ids", params.catalogIds?.length ? params.catalogIds.join(",") : "");
     qp.set("currency", params.currency);
+    this.filterAttributes(qp, params);
     qp.set("filter_code", params.filterCode);
-    qp.set("size_ids", params.sizeIds?.length ? params.sizeIds.join(",") : "");
-    qp.set("brand_ids", params.brandIds?.length ? params.brandIds.join(",") : "");
-    qp.set("status_ids", params.statusIds?.length ? params.statusIds.join(",") : "");
-    qp.set("color_ids", params.colorIds?.length ? params.colorIds.join(",") : "");
-    qp.set("material_ids", params.materialIds?.length ? params.materialIds.join(",") : "");
-
-    const path = `/api/v2/catalog/filters/facets?${qp.toString()}`;
-    const { res, data } = await this.getJsonWithRetry<any>(path);
-    if (res.status < 200 || res.status >= 300) {
-      const err = new Error(`Vinted upstream error: ${res.status} ${res.statusText}`);
-      (err as any).upstreamStatus = res.status;
-      (err as any).upstreamBody = data;
-      throw err;
-    }
-    return VintedFilterFacetsResponseSchema.parse(data);
+    const data = await this.getFiltersService<any>("/filters/facets", qp);
+    return VintedFilterFacetsResponseSchema.parse(flattenGroupedOptions(data));
   }
 
-  async searchFilterOptions(params: {
+  async searchFilterOptions(params: FilterSelection & {
     filterSearchCode: string;
     searchText: string;
     currency: string;
-    catalogIds?: number[];
-    sizeIds?: number[];
-    brandIds?: number[];
-    statusIds?: number[];
-    colorIds?: number[];
-    materialIds?: number[];
   }): Promise<VintedFilterSearchResponse> {
+    // `searchText` is the text typed in the filter's search box (e.g. a brand name).
     const qp = new URLSearchParams();
-    qp.set("filter_search_code", params.filterSearchCode);
-    qp.set("search_text", params.searchText);
-    qp.set("catalog_ids", params.catalogIds?.length ? params.catalogIds.join(",") : "");
+    qp.set("search_text", "");
     qp.set("currency", params.currency);
-    qp.set("size_ids", params.sizeIds?.length ? params.sizeIds.join(",") : "");
-    qp.set("brand_ids", params.brandIds?.length ? params.brandIds.join(",") : "");
-    qp.set("status_ids", params.statusIds?.length ? params.statusIds.join(",") : "");
-    qp.set("color_ids", params.colorIds?.length ? params.colorIds.join(",") : "");
-    qp.set("material_ids", params.materialIds?.length ? params.materialIds.join(",") : "");
-
-    const path = `/api/v2/catalog/filters/search?${qp.toString()}`;
-    const { res, data } = await this.getJsonWithRetry<any>(path);
-    if (res.status < 200 || res.status >= 300) {
-      const err = new Error(`Vinted upstream error: ${res.status} ${res.statusText}`);
-      (err as any).upstreamStatus = res.status;
-      (err as any).upstreamBody = data;
-      throw err;
-    }
-    return VintedFilterSearchResponseSchema.parse(data);
+    this.filterAttributes(qp, params);
+    qp.set("filter_search_code", params.filterSearchCode);
+    qp.set("filter_search_text", params.searchText);
+    const data = await this.getFiltersService<any>("/filters/search", qp);
+    return VintedFilterSearchResponseSchema.parse(flattenGroupedOptions(data));
   }
 
   async getBrand(id: number): Promise<VintedBrandResponse> {

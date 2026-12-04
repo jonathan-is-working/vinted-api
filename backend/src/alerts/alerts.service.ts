@@ -26,6 +26,8 @@ export type AlertsStoreLike = {
 
 export class AlertsService {
   private readonly timers = new Map<string, NodeJS.Timeout>();
+  /** One run per alert at a time, so overlapping ticks can't skip the first-run baseline. */
+  private readonly inFlight = new Map<string, Promise<{ newItems: SearchItem[] }>>();
 
   constructor(
     private readonly store: AlertsStoreLike,
@@ -72,7 +74,10 @@ export class AlertsService {
       query: input.query ?? cur.query,
       pollIntervalSeconds: input.pollIntervalSeconds ?? cur.pollIntervalSeconds,
       enabled: input.enabled ?? cur.enabled,
-      updatedAt: t
+      updatedAt: t,
+      // A new query starts with a fresh baseline instead of notifying its whole first page.
+      lastRunAt:
+        input.query && JSON.stringify(input.query) !== JSON.stringify(cur.query) ? null : cur.lastRunAt
     };
     await this.store.putAlert(next);
     // Ensure polling interval + query changes apply immediately.
@@ -126,10 +131,24 @@ export class AlertsService {
     this.timers.delete(alertId);
   }
 
-  async runOnce(alertId: string): Promise<{ newItems: SearchItem[] }> {
+  runOnce(alertId: string): Promise<{ newItems: SearchItem[] }> {
+    const running = this.inFlight.get(alertId);
+    if (running) return running;
+    const p = this.runOnceUnlocked(alertId).finally(() => {
+      this.inFlight.delete(alertId);
+    });
+    this.inFlight.set(alertId, p);
+    return p;
+  }
+
+  private async runOnceUnlocked(alertId: string): Promise<{ newItems: SearchItem[] }> {
     const alert = await this.store.getAlert(alertId);
     if (!alert) throw new Error("AlertNotFound");
     if (!alert.enabled) return { newItems: [] };
+
+    // First successful run only records the current listings as a baseline: an alert should
+    // notify items posted after it was created, not the whole existing first page.
+    const isFirstRun = alert.lastRunAt == null;
 
     const t = now();
     await this.store.putAlert({ ...alert, lastRunAt: t, lastError: null, updatedAt: t });
@@ -140,6 +159,23 @@ export class AlertsService {
         page: 1,
         sort: "newest"
       }, { fillToPerPage: false });
+
+      if (isFirstRun) {
+        if (this.notifications) {
+          for (const item of res.items) {
+            await this.notifications.createOrIgnore({
+              sourceType: "alert",
+              sourceKey: alertId,
+              itemId: item.id,
+              item,
+              baseline: true
+            });
+          }
+        } else {
+          await this.store.markSeen(alertId, res.items.map((i) => i.id));
+        }
+        return { newItems: [] };
+      }
 
       const fresh: SearchItem[] = [];
 
@@ -200,7 +236,15 @@ export class AlertsService {
     } catch (e) {
       const message = e instanceof Error ? e.message : "Unknown error";
       const cur = await this.store.getAlert(alertId);
-      if (cur) await this.store.putAlert({ ...cur, lastError: message, updatedAt: now() });
+      if (cur) {
+        await this.store.putAlert({
+          ...cur,
+          lastError: message,
+          updatedAt: now(),
+          // Keep the alert in "baseline" mode until one run succeeds.
+          ...(isFirstRun ? { lastRunAt: null } : {})
+        });
+      }
       await this.store.appendEvent(alertId, {
         id: makeId(),
         alertId,
@@ -256,7 +300,13 @@ export class AlertsService {
           itemId: item.id,
           item
         });
-        if (!createdId) continue;
+        if (!createdId) {
+          // Catalog pages no longer expose listing dates, so `since` can't bound the scan.
+          // Results are newest-first: once we reach a listing this alert already knows,
+          // everything after it is older and was already seen (or predates the alert).
+          if (item.createdAt == null) return { scanned, created, sent, failed };
+          continue;
+        }
         created += 1;
 
         if (this.notifier && (await this.notifications.claimTelegramItem(item.id, createdId))) {

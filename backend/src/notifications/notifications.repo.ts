@@ -55,6 +55,9 @@ export class NotificationsRepo {
 
       -- Back-compat: older installs won't have the telegram column
       ALTER TABLE notifications ADD COLUMN IF NOT EXISTS telegram_message_id BIGINT NULL;
+
+      -- Rows recorded by an alert's first run: used for de-dupe only, never shown or sent.
+      ALTER TABLE notifications ADD COLUMN IF NOT EXISTS baseline BOOLEAN NOT NULL DEFAULT false;
     `);
   }
 
@@ -64,14 +67,16 @@ export class NotificationsRepo {
     itemId: number;
     item: unknown;
     createdAt?: number;
+    /** Baseline rows only de-dupe later runs: they are never listed, streamed or sent. */
+    baseline?: boolean;
   }): Promise<string | null> {
     const id = randomUUID();
     const createdAt = input.createdAt ?? Date.now();
     const res = await this.pool.query(
-      `INSERT INTO notifications (id, source_type, source_key, item_id, item_json, created_at, read_at, telegram_message_id)
-       VALUES ($1,$2,$3,$4,$5,$6,NULL,NULL)
+      `INSERT INTO notifications (id, source_type, source_key, item_id, item_json, created_at, read_at, telegram_message_id, baseline)
+       VALUES ($1,$2,$3,$4,$5,$6,NULL,NULL,$7)
        ON CONFLICT (source_type, source_key, item_id) DO NOTHING`,
-      [id, input.sourceType, input.sourceKey, input.itemId, input.item, createdAt]
+      [id, input.sourceType, input.sourceKey, input.itemId, input.item, createdAt, input.baseline ?? false]
     );
     return (res.rowCount ?? 0) > 0 ? id : null;
   }
@@ -86,11 +91,12 @@ export class NotificationsRepo {
       cursor
         ? `SELECT id, source_type, source_key, item_id, item_json, created_at, read_at
            FROM notifications
-           WHERE created_at < $1
+           WHERE created_at < $1 AND NOT baseline
            ORDER BY created_at DESC
            LIMIT $2`
         : `SELECT id, source_type, source_key, item_id, item_json, created_at, read_at
            FROM notifications
+           WHERE NOT baseline
            ORDER BY created_at DESC
            LIMIT $1`,
       cursor ? [cursor, limit] : [limit]
@@ -121,7 +127,7 @@ export class NotificationsRepo {
     const sourceType = params.sourceType;
     const sourceKeys = params.sourceKeys?.filter(Boolean);
 
-    const where: string[] = [`created_at > $1`];
+    const where: string[] = [`created_at > $1`, `NOT baseline`];
     const args: any[] = [since];
     let idx = 2;
 
@@ -220,6 +226,7 @@ export class NotificationsRepo {
 
     const where: string[] = [
       "telegram_message_id IS NULL",
+      "NOT baseline",
       "created_at >= $1",
       "created_at <= $2"
     ];
