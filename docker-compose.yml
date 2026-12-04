@@ -51,9 +51,6 @@ services:
       TELEGRAM_DEFAULT_PROFILE_NAME: "${TELEGRAM_DEFAULT_PROFILE_NAME:-Default}"
       TELEGRAM_ENABLE_COMMANDS: "${TELEGRAM_ENABLE_COMMANDS:-false}"
       TELEGRAM_CLEAR_LIMIT: "${TELEGRAM_CLEAR_LIMIT:-50}"
-    dns:
-      - "1.1.1.1"
-      - "8.8.8.8"
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
       interval: 10s

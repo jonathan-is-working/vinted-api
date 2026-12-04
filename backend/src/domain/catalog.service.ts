@@ -6,6 +6,7 @@ function tryNormalizeCategories(raw: any): CatalogCategory[] {
   // Vinted response structure is not documented and may change.
   // We try common shapes and fall back to an empty list.
   const candidates = [
+    raw?.categories,
     raw?.catalogs,
     raw?.catalogs?.catalogs,
     raw?.catalogs_tree,
