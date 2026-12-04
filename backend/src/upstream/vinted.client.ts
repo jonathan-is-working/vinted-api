@@ -225,7 +225,8 @@ export class VintedClient {
     const { brand, size, status } = parseItemBox(p);
     const photos = (rscValue(p.photos) ?? [])
       .filter((ph) => typeof ph?.url === "string")
-      .map((ph) => ({ url: ph.url, is_main: ph.isMain }));
+      // RSC may encode a missing flag as the string "$undefined": keep booleans only.
+      .map((ph) => ({ url: ph.url, is_main: typeof ph.isMain === "boolean" ? ph.isMain : undefined }));
     const main = photos.find((ph) => ph.is_main)?.url ?? photos[0]?.url ?? rscValue(p.thumbnailUrl ?? undefined);
     return {
       id: p.id ?? it.id,
@@ -263,8 +264,10 @@ export class VintedClient {
     // The SSR page size is fixed by Vinted; emulate the requested page/perPage on top of it.
     const perPage = Math.max(1, Math.min(params.perPage, SSR_PAGE_SIZE));
     const startIndex = (Math.max(1, params.page) - 1) * perPage;
-    const firstUpstreamPage = Math.floor(startIndex / SSR_PAGE_SIZE) + 1;
-    const offset = startIndex % SSR_PAGE_SIZE;
+    const locate = (pageSize: number) => ({
+      upstreamPage: Math.floor(startIndex / pageSize) + 1,
+      offset: startIndex % pageSize
+    });
 
     const pageQp = (n: number) => {
       const q = new URLSearchParams(qp);
@@ -272,9 +275,20 @@ export class VintedClient {
       return q;
     };
 
-    const first = await this.fetchCatalogPage(pageQp(firstUpstreamPage));
+    let { upstreamPage: firstUpstreamPage, offset } = locate(SSR_PAGE_SIZE);
+    let first = await this.fetchCatalogPage(pageQp(firstUpstreamPage));
+    // Trust the page size Vinted reports; if it ever differs from ours, re-locate the window.
+    const reported = first.pagination?.per_page;
+    const upstreamPerPage = typeof reported === "number" && reported > 0 ? reported : SSR_PAGE_SIZE;
+    if (upstreamPerPage !== SSR_PAGE_SIZE) {
+      const loc = locate(upstreamPerPage);
+      offset = loc.offset;
+      if (loc.upstreamPage !== firstUpstreamPage) {
+        firstUpstreamPage = loc.upstreamPage;
+        first = await this.fetchCatalogPage(pageQp(firstUpstreamPage));
+      }
+    }
     const items = [...first.items];
-    const upstreamPerPage = first.pagination?.per_page ?? SSR_PAGE_SIZE;
     const totalPagesUpstream = first.pagination?.total_pages;
     if (
       offset + perPage > items.length &&
