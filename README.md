@@ -36,13 +36,11 @@ _A local-first, rate-limited Fastify proxy in TypeScript with Playwright session
 
 ## ✨ Features
 
-- **Automated session bootstrap**: Uses headless Playwright to negotiate anonymous session cookies and CSRF tokens automatically—no manual browser cookie dumping needed.
-- **Throttling & anti-ban protection**: Built-in token-bucket rate limiter, spacing controls (`VINTED_MIN_SPACING_MS`), and automatic backoff on 429 status codes.
-- **Persistent alert monitors**: Store searches in PostgreSQL or in-memory, polling periodically for newly listed items.
-- **Instant Telegram notifications**: Real-time push alerts formatted with item titles, prices, pictures, brand info, and direct links.
-- **Multi-profile Telegram routing**: Support multiple independent Telegram bots/chats with masked token storage in PostgreSQL.
-- **Real-time Server-Sent Events (SSE)**: Live streaming endpoint for new items directly to frontend applications.
-- **Full Docker & Observability stack**: Pre-configured Docker Compose with PostgreSQL, plus optional Grafana + Loki + Promtail logging stack.
+- **Automatic session bootstrap** — Headless Playwright refreshes anonymous cookies and CSRF tokens with zero manual setup.
+- **Anti-ban rate limiting** — Built-in token bucket, request spacing, and automatic backoff on 429 responses.
+- **Persistent alert monitors** — Polls saved searches in PostgreSQL or memory and streams new listings via SSE.
+- **Multi-bot Telegram alerts** — Sends instant photo, price, and link notifications across independent bot profiles.
+- **Docker & observability ready** — Ships with Docker Compose, PostgreSQL, and an optional Grafana + Loki stack.
 
 ---
 
