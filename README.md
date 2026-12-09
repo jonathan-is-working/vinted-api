@@ -3,7 +3,7 @@
 # 🛍️ Friply (`vinted-api`)
 
 **Fast proxy API & live monitor for Vinted catalog search with instant Telegram alerts.**  
-_A local-first, rate-limited Fastify proxy in TypeScript with Playwright session recovery and a clean React inspector._
+_Self-hosted search proxy and web inspector for Vinted with automatic session recovery._
 
 [![CI](https://img.shields.io/github/actions/workflow/status/jonathan-is-working/vinted-api/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/jonathan-is-working/vinted-api/actions)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6%2B-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -36,11 +36,11 @@ _A local-first, rate-limited Fastify proxy in TypeScript with Playwright session
 
 ## ✨ Features
 
-- **Automatic session bootstrap** — Headless Playwright refreshes anonymous cookies and CSRF tokens with zero manual setup.
-- **Anti-ban rate limiting** — Built-in token bucket, request spacing, and automatic backoff on 429 responses.
-- **Persistent alert monitors** — Polls saved searches in PostgreSQL or memory and streams new listings via SSE.
-- **Multi-bot Telegram alerts** — Sends instant photo, price, and link notifications across independent bot profiles.
-- **Docker & observability ready** — Ships with Docker Compose, PostgreSQL, and an optional Grafana + Loki stack.
+- **Hands-free sessions** - Automatically refreshes anonymous browsing sessions with no manual cookie setup.
+- **Smart rate limiting** - Spaces out requests and backs off automatically to avoid blocks.
+- **Saved search monitors** - Watches your searches continuously and streams new listings as they appear.
+- **Instant Telegram alerts** - Sends photos, prices, and direct links to one or multiple Telegram bots.
+- **Ready to self-host** - Includes a web inspector and one-command container setup for local or server use.
 
 ---
 
@@ -135,5 +135,5 @@ Issues and PRs are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) befor
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
 <div align="center">
-  <sub>Built with TypeScript, Fastify, React and Playwright. If this project helps you, consider starring the repository.</sub>
+  <sub>Unofficial personal monitor for Vinted catalog search.</sub>
 </div>
