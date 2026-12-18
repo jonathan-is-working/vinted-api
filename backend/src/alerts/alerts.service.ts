@@ -309,11 +309,12 @@ export class AlertsService {
         }
         created += 1;
 
-        if (this.notifier && (await this.notifications.claimTelegramItem(item.id, createdId))) {
+        if (this.notifier && (await this.notifications.claimTelegramItem(item.id, createdId, alert.telegramProfileId))) {
           this.notifier.notifyNewItem({
             sourceType: "alert",
             sourceKey: params.alertId,
-            item
+            item,
+            profileId: alert.telegramProfileId
           });
           sent += 1;
         }
