@@ -107,8 +107,13 @@ export class TelegramNotifier {
   /** Fire-and-forget wrapper: attempts to send, never throws, never blocks the caller. */
   private sendAsync(fn: () => Promise<void>): void {
     fn().catch((err) => {
-      const code = (err as { code?: string } | null)?.code ?? "UNKNOWN";
-      console.error("[telegram] sendAsync unhandled error", { code });
+      const e = err as { code?: string; response?: { status?: number; data?: { description?: string } } } | null;
+      // Telegram's description says why it refused the message (markup, blocked bot, rate limit...).
+      console.error("[telegram] message not sent", {
+        code: e?.code ?? "UNKNOWN",
+        status: e?.response?.status,
+        description: e?.response?.data?.description
+      });
     });
   }
 
