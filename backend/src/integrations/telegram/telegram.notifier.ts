@@ -1,7 +1,8 @@
-import axios from "axios";
+import axios, { type AxiosInstance } from "axios";
 import FormData from "form-data";
 import https from "node:https";
 import { type SearchItem } from "../../domain/search.types.js";
+import { type AlertFailureReport } from "../../notifications/item.notifier.js";
 
 function escapeHtml(s: string): string {
   return s
@@ -45,6 +46,17 @@ export function formatItemCaption(item: SearchItem): string {
   return lines.join("\n");
 }
 
+export function formatAlertFailure(report: AlertFailureReport): string {
+  const heading = report.alertName
+    ? `L'alerte « ${report.alertName} » ne fonctionne plus`
+    : "Les alertes Vinted ne fonctionnent plus";
+  return [
+    `⚠️ <b>${escapeHtml(heading)}</b>`,
+    escapeHtml(report.cause),
+    `<code>${escapeHtml(truncate(report.detail, 300))}</code>`
+  ].join("\n");
+}
+
 /**
  * Listings sent, or being sent, to each chat by this process. Live feeds, alerts and backfills
  * claim items separately, so without this one listing could reach the same chat twice.
@@ -70,8 +82,20 @@ export type TelegramNotifierConfig = {
   disableWebPreview?: boolean;
 };
 
+/**
+ * Sends only two kinds of messages: a listing (photo + caption) and an explicit alert failure report.
+ */
 export class TelegramNotifier {
   constructor(private readonly cfg: TelegramNotifierConfig) {}
+
+  private http(): AxiosInstance {
+    return axios.create({
+      baseURL: `https://api.telegram.org/bot${this.cfg.botToken}`,
+      timeout: 10_000,
+      // Docker has no IPv6 route on this host; Telegram exposes AAAA records.
+      httpsAgent: new https.Agent({ family: 4 })
+    });
+  }
 
   private async downloadImage(url: string): Promise<Buffer | null> {
     const MAX_ATTEMPTS = 5;
@@ -134,13 +158,6 @@ export class TelegramNotifier {
 
     // Non-blocking: download + send run in the background; caller is never awaited.
     this.sendAsync(async () => {
-      const http = axios.create({
-        baseURL: `https://api.telegram.org/bot${this.cfg.botToken}`,
-        timeout: 10_000,
-        // Docker has no IPv6 route on this host; Telegram exposes AAAA records.
-        httpsAgent: new https.Agent({ family: 4 })
-      });
-
       let sent = false;
       try {
         const image = await this.downloadImage(imageUrl);
@@ -151,12 +168,24 @@ export class TelegramNotifier {
         form.append("photo", image, "vinted.jpg");
         form.append("caption", caption);
         form.append("parse_mode", "HTML");
-        await http.post("/sendPhoto", form, { headers: form.getHeaders() });
+        await this.http().post("/sendPhoto", form, { headers: form.getHeaders() });
         sent = true;
       } finally {
         // A listing that never reached the chat may still be sent later (e.g. by resend-missed).
         if (!sent) sentToChat.delete(sentKey);
       }
+    });
+  }
+
+  notifyAlertFailure(report: AlertFailureReport): void {
+    const text = formatAlertFailure(report);
+    this.sendAsync(async () => {
+      await this.http().post("/sendMessage", {
+        chat_id: this.cfg.chatId,
+        text,
+        parse_mode: "HTML",
+        link_preview_options: { is_disabled: true }
+      });
     });
   }
 }

@@ -4,6 +4,7 @@ import { type SearchItem } from "../domain/search.types.js";
 import { type Alert, type AlertEvent, type CreateAlertBody, type UpdateAlertBody } from "./alerts.types.js";
 import { type NotificationsRepo } from "../notifications/notifications.repo.js";
 import { type ItemNotifier } from "../notifications/item.notifier.js";
+import { AlertFailureTracker, describeAlertError } from "./alert-failures.js";
 
 function makeId(): string {
   return randomUUID();
@@ -28,6 +29,7 @@ export class AlertsService {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   /** One run per alert at a time, so overlapping ticks can't skip the first-run baseline. */
   private readonly inFlight = new Map<string, Promise<{ newItems: SearchItem[] }>>();
+  private readonly failures = new AlertFailureTracker();
 
   constructor(
     private readonly store: AlertsStoreLike,
@@ -129,6 +131,7 @@ export class AlertsService {
     const timer = this.timers.get(alertId);
     if (timer) clearInterval(timer);
     this.timers.delete(alertId);
+    this.failures.reset(alertId);
   }
 
   runOnce(alertId: string): Promise<{ newItems: SearchItem[] }> {
@@ -159,6 +162,7 @@ export class AlertsService {
         page: 1,
         sort: "newest"
       }, { fillToPerPage: false });
+      this.failures.reset(alertId);
 
       if (isFirstRun) {
         if (this.notifications) {
@@ -234,6 +238,7 @@ export class AlertsService {
 
       return { newItems: fresh };
     } catch (e) {
+      this.reportFailure(alert, e);
       const message = e instanceof Error ? e.message : "Unknown error";
       const cur = await this.store.getAlert(alertId);
       if (cur) {
@@ -254,6 +259,23 @@ export class AlertsService {
       });
       throw e;
     }
+  }
+
+  /** Sends an explicit error message once a failure is worth reporting (see AlertFailureTracker). */
+  private reportFailure(alert: Alert, err: unknown): void {
+    if (!this.notifier?.notifyAlertFailure) return;
+    const failure = describeAlertError(err);
+    if (!this.failures.recordFailure(alert.id, alert.telegramProfileId ?? "", failure)) return;
+    void Promise.resolve()
+      .then(() =>
+        this.notifier?.notifyAlertFailure?.({
+          profileId: alert.telegramProfileId,
+          alertName: failure.global ? undefined : alert.name,
+          cause: failure.cause,
+          detail: failure.detail
+        })
+      )
+      .catch(() => {});
   }
 
   async backfillFromApi(params: {
