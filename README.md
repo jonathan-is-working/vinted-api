@@ -85,7 +85,9 @@ The frontend will be available at `http://localhost:5173` and the backend API at
 
 ## 📱 Telegram Alerts
 
-Telegram alerts notify you the second a new item matching your search criteria is listed.
+Telegram alerts notify you the second a new item matching your search criteria is listed. The bot sends only two kinds of messages:
+- **New listings** - One message per listing: its photo with the price, the title (linking to the listing), brand, size and condition. A listing reaches a chat once, and a live search never pushes the page it opens on.
+- **Error reports** - When an alert fails 3 runs in a row, its chat gets one message with the cause in plain words (for example Vinted blocking requests) and the raw error. A cause that hits every alert is reported once per chat until the alerts recover.
 
 ### 1. Create a Bot & Get Chat ID
 1. Chat with `@BotFather` on Telegram, send `/newbot`, and copy the bot token.
