@@ -45,6 +45,25 @@ export function formatItemCaption(item: SearchItem): string {
   return lines.join("\n");
 }
 
+/**
+ * Listings sent, or being sent, to each chat by this process. Live feeds, alerts and backfills
+ * claim items separately, so without this one listing could reach the same chat twice.
+ */
+const sentToChat = new Set<string>();
+const SENT_TO_CHAT_MAX = 5_000;
+
+function claimChatItem(key: string): boolean {
+  if (sentToChat.has(key)) return false;
+  sentToChat.add(key);
+  if (sentToChat.size > SENT_TO_CHAT_MAX) {
+    for (const oldest of sentToChat) {
+      sentToChat.delete(oldest);
+      break;
+    }
+  }
+  return true;
+}
+
 export type TelegramNotifierConfig = {
   botToken: string;
   chatId: string;
@@ -99,10 +118,14 @@ export class TelegramNotifier {
     item: SearchItem;
     sendPhoto?: boolean;
   }): void {
+    const { item } = input;
     // Every item notification must include a usable image. Never fall back to a text-only message.
-    if (!input.item.imageUrl || input.sendPhoto === false) return;
+    if (!item.imageUrl || input.sendPhoto === false) return;
+    const imageUrl = item.imageUrl;
 
-    const caption = formatItemCaption(input.item);
+    const sentKey = `${this.cfg.botToken}|${this.cfg.chatId}|${item.id}`;
+    if (!claimChatItem(sentKey)) return;
+    const caption = formatItemCaption(item);
 
     // Non-blocking: download + send run in the background; caller is never awaited.
     this.sendAsync(async () => {
@@ -113,15 +136,22 @@ export class TelegramNotifier {
         httpsAgent: new https.Agent({ family: 4 })
       });
 
-      const image = await this.downloadImage(input.item.imageUrl!);
-      if (!image) return; // already logged inside downloadImage
+      let sent = false;
+      try {
+        const image = await this.downloadImage(imageUrl);
+        if (!image) return; // already logged inside downloadImage
 
-      const form = new FormData();
-      form.append("chat_id", this.cfg.chatId);
-      form.append("photo", image, "vinted.jpg");
-      form.append("caption", caption);
-      form.append("parse_mode", "HTML");
-      await http.post("/sendPhoto", form, { headers: form.getHeaders() });
+        const form = new FormData();
+        form.append("chat_id", this.cfg.chatId);
+        form.append("photo", image, "vinted.jpg");
+        form.append("caption", caption);
+        form.append("parse_mode", "HTML");
+        await http.post("/sendPhoto", form, { headers: form.getHeaders() });
+        sent = true;
+      } finally {
+        // A listing that never reached the chat may still be sent later (e.g. by resend-missed).
+        if (!sent) sentToChat.delete(sentKey);
+      }
     });
   }
 }
