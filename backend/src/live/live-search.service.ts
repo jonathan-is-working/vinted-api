@@ -16,6 +16,8 @@ type Feed = {
   query: SearchQuery;
   subscribers: Map<string, Subscriber>;
   seen: Set<number>;
+  /** False until the first successful poll, whose page lists items that already existed. */
+  primed: boolean;
   timer: NodeJS.Timeout | null;
   lastError: string | null;
 };
@@ -60,6 +62,7 @@ export class LiveSearchService {
         query,
         subscribers: new Map(),
         seen: new Set<number>(),
+        primed: false,
         timer: null,
         lastError: null
       };
@@ -116,6 +119,10 @@ export class LiveSearchService {
         sort: "newest"
       }, { fillToPerPage: false });
 
+      // The first page is shown in the UI, but only listings that appear after it go to Telegram.
+      const pushToTelegram = feed.primed;
+      feed.primed = true;
+
       const fresh: SearchItem[] = [];
       for (const it of res.items) {
         if (!feed.seen.has(it.id)) fresh.push(it);
@@ -132,7 +139,7 @@ export class LiveSearchService {
           itemId: it.id,
           item: it
         });
-        if (createdId && this.notifier && (await this.notifications!.claimTelegramItem(it.id, createdId))) {
+        if (pushToTelegram && createdId && this.notifier && (await this.notifications!.claimTelegramItem(it.id, createdId))) {
           try {
             this.notifier.notifyNewItem({ sourceType: "query", sourceKey: feed.key, item: it });
           } catch {
