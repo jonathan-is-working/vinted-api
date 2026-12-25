@@ -13,6 +13,14 @@ save a search, and follow it in your browser and your Telegram chat.
 
 </div>
 
+<div align="center">
+
+<img src="assets/demo.gif" alt="Friply's dashboard following saved searches: a new listing, a denim jacket at 24 euros, appears first in the grid with a NOUVEAU badge and a notification.">
+
+<sub>Sample data.</sub>
+
+</div>
+
 ## Disclaimer
 
 > [!WARNING]
